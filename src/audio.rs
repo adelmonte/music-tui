@@ -1,7 +1,8 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
@@ -35,19 +36,35 @@ pub struct Audio {
     stream: Option<Arc<crate::stream::Shared>>,
     /// Speed for podcast episodes.
     speed: f32,
+    /// Set by the output's error callback when the stream died (the sound
+    /// server restarted or the device went away).
+    broken: Arc<AtomicBool>,
+    /// Last position seen and when it last moved, to spot a stalled output.
+    last_pos: (Duration, Instant),
+    last_reopen: Option<Instant>,
+}
+
+/// Open the default output. Buffer underruns recover on their own and are
+/// ignored (rodio's default handler prints them, scrolling the TUI); any
+/// other stream error means the output is gone and must be reopened.
+fn open_output(broken: &Arc<AtomicBool>) -> Result<MixerDeviceSink> {
+    let flag = broken.clone();
+    let on_error = move |e: rodio::cpal::StreamError| {
+        if !matches!(e, rodio::cpal::StreamError::BufferUnderrun) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    };
+    DeviceSinkBuilder::from_default_device()
+        .map(|b| b.with_error_callback(on_error))
+        .and_then(|b| b.open_sink_or_fallback())
+        .or_else(|_| DeviceSinkBuilder::open_default_sink())
+        .context("failed to open default audio output device")
 }
 
 impl Audio {
     pub fn new(crossfade_secs: f32) -> Result<Self> {
-        // rodio's default error handler prints each stream error (mostly
-        // buffer underruns, which recover on their own) to the terminal, where
-        // the newline scrolls the TUI by a row. Ignore them instead.
-        let quiet = |_: rodio::cpal::StreamError| {};
-        let handle = DeviceSinkBuilder::from_default_device()
-            .map(|b| b.with_error_callback(quiet))
-            .and_then(|b| b.open_sink_or_fallback())
-            .or_else(|_| DeviceSinkBuilder::open_default_sink())
-            .context("failed to open default audio output device")?;
+        let broken = Arc::new(AtomicBool::new(false));
+        let handle = open_output(&broken)?;
         let cur = Player::connect_new(handle.mixer());
         let master_volume = 0.8;
         cur.set_volume(master_volume);
@@ -63,6 +80,9 @@ impl Audio {
             started: false,
             stream: None,
             speed: 1.0,
+            broken,
+            last_pos: (Duration::ZERO, Instant::now()),
+            last_reopen: None,
         })
     }
 
@@ -172,6 +192,7 @@ impl Audio {
     /// player's position, so it naturally freezes while paused and doesn't
     /// start until the new track's audio actually does.
     pub fn update(&mut self) {
+        self.watch_output();
         if !self.fading() {
             return;
         }
@@ -187,6 +208,46 @@ impl Audio {
         for o in &self.outgoing {
             o.player.set_volume(o.from.min(self.master_volume) * (1.0 - t));
         }
+    }
+
+    /// Notice a dead output and reopen it, picking the track up where it
+    /// was. Besides the error callback, a local file whose position stops
+    /// moving while it should be playing counts as dead (some backends block
+    /// instead of reporting an error).
+    fn watch_output(&mut self) {
+        let pos = self.position();
+        if pos != self.last_pos.0 || !self.is_playing() || self.cur.empty() {
+            self.last_pos = (pos, Instant::now());
+        } else if self.stream.is_none() && self.last_pos.1.elapsed() > Duration::from_secs(3) {
+            self.broken.store(true, Ordering::Relaxed);
+        }
+        if !self.broken.load(Ordering::Relaxed) || self.last_reopen.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.last_reopen = Some(Instant::now());
+        let fresh = Arc::new(AtomicBool::new(false));
+        // The sound server may still be starting; try again next second.
+        let Ok(handle) = open_output(&fresh) else { return };
+        self.broken = fresh;
+        self.handle = handle;
+        self.outgoing.clear();
+        let paused = self.current.is_some() && self.cur.is_paused();
+        self.cur = Player::connect_new(self.handle.mixer());
+        self.cur.set_volume(self.master_volume);
+        if let Some(path) = self.current.clone() {
+            let len = self.duration.as_secs();
+            let live = crate::stream::is_url(&path) && len == 0;
+            if self.play(&path, len).is_ok() {
+                // Live radio can't seek; it just rejoins the broadcast.
+                if !live && !pos.is_zero() {
+                    let _ = self.cur.try_seek(pos);
+                }
+                if paused {
+                    self.cur.pause();
+                }
+            }
+        }
+        self.last_pos = (pos, Instant::now());
     }
 
     pub fn toggle_pause(&mut self) {
