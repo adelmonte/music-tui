@@ -1,9 +1,9 @@
 //! Spotify tab backend: imports a CSV export of the user's Spotify library
 //! (TuneMyMusic or Exportify format — no account login), fetches each track's
-//! audio from YouTube via `yt-dlp` on demand, and looks up album covers through
-//! Spotify's public oEmbed endpoint. Fetched files are tagged (title, artist,
-//! album, date, ISRC, embedded cover) so they can be added to the local
-//! library as-is.
+//! audio from YouTube via `yt-innertube` on demand, and looks up album covers
+//! through Spotify's public oEmbed endpoint. Fetched files are tagged (title,
+//! artist, album, date, ISRC, embedded cover) so they can be added to the
+//! local library as-is.
 //!
 //! An imported track is an ordinary `Track` whose `path` is a stable per-id
 //! name, `<cache>/spotify/audio/<spotify id>.m4a`. Until that exists the
@@ -569,37 +569,24 @@ fn score(c: &Candidate, rank: usize, track: &Track) -> i64 {
     s
 }
 
-/// List up to five candidates from one search source.
-fn search(source: &str, song: bool) -> Vec<Candidate> {
-    list_videos(source, song, 5)
+/// Up to five YouTube Music songs for a query.
+fn search_songs(query: &str) -> Vec<Candidate> {
+    yt_innertube::music_search(query)
+        .unwrap_or_default()
+        .into_iter()
+        .take(5)
+        .map(|t| Candidate { id: t.id, title: t.title, channel: t.artists.join(", "), duration: t.duration.map(f64::from), song: true })
+        .collect()
 }
 
-fn list_videos(source: &str, song: bool, count: usize) -> Vec<Candidate> {
-    let Ok(out) = Command::new("yt-dlp")
-        .args(["--flat-playlist", "--no-warnings", "--playlist-items"])
-        .arg(format!("1:{count}"))
-        .arg("--print")
-        .arg("%(id)s\t%(title)s\t%(channel)s\t%(duration)s")
-        .arg(source)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split('\t');
-            let id = f.next()?.trim().to_string();
-            (id.len() == 11).then(|| Candidate {
-                id,
-                title: f.next().unwrap_or("").to_string(),
-                channel: f.next().unwrap_or("").to_string(),
-                duration: f.next().and_then(|d| d.parse().ok()),
-                song,
-            })
-        })
+/// Up to five YouTube videos for a query (no live streams or shorts).
+fn search_videos(query: &str) -> Vec<Candidate> {
+    let Ok(page) = yt_innertube::search(query) else { return Vec::new() };
+    page.items
+        .into_iter()
+        .filter(|v| !v.live && !v.short)
+        .take(5)
+        .map(|v| Candidate { id: v.id, title: v.title, channel: v.channel.map(|c| c.name).unwrap_or_default(), duration: v.duration.map(f64::from), song: false })
         .collect()
 }
 
@@ -613,9 +600,7 @@ pub fn video_for(track: &Track) -> Option<String> {
     if let Some(v) = id.as_deref().and_then(|i| matches().lock().ok()?.get(i)?.source.clone()) {
         return Some(v);
     }
-    let query = format!("{} {}", track.track_artist, track.title);
-    let url = format!("https://music.youtube.com/search?q={}#songs", url_encode(&query));
-    search(&url, true).into_iter().next().map(|c| c.id)
+    search_songs(&format!("{} {}", track.track_artist, track.title)).into_iter().next().map(|c| c.id)
 }
 
 /// One song of a YouTube Music radio: video id, cleaned-up artist and title.
@@ -628,16 +613,17 @@ pub struct RadioSong {
 /// YouTube Music's "start radio" mix for a video: songs picked for a
 /// similar sound and mood, not just the same artist. Anonymous.
 pub fn youtube_radio(video: &str, count: usize) -> Vec<RadioSong> {
-    let url = format!("https://music.youtube.com/watch?v={video}&list=RDAMVM{video}");
-    list_videos(&url, true, count + 1)
+    yt_innertube::radio(video)
+        .unwrap_or_default()
         .into_iter()
-        .filter(|c| c.id != video)
-        .map(|c| {
-            let channel = c.channel.trim_end_matches(" - Topic").trim().to_string();
-            let title = strip_video_noise(&c.title);
+        .take(count + 1)
+        .filter(|t| t.id != video)
+        .map(|t| {
+            let channel = t.artists.join(", ");
+            let title = strip_video_noise(&t.title);
             // Label/fan uploads are titled "Artist - Song"; an artist's own
-            // ("Topic") uploads are just the song.
-            let topic = c.channel.ends_with(" - Topic");
+            // uploads (songs, which have an album) are just the song.
+            let topic = t.album.is_some();
             let quoted = title.split('"').map(str::trim).collect::<Vec<_>>();
             let (artist, title) = match title.split_once(" - ") {
                 Some((a, t)) if !topic => (a.trim().to_string(), t.trim().to_string()),
@@ -645,7 +631,7 @@ pub fn youtube_radio(video: &str, count: usize) -> Vec<RadioSong> {
                 _ if !topic && quoted.len() >= 3 && !quoted[0].is_empty() => (quoted[0].to_string(), quoted[1].to_string()),
                 _ => (channel, title),
             };
-            RadioSong { video: c.id, artist, title }
+            RadioSong { video: t.id, artist, title }
         })
         .collect()
 }
@@ -714,11 +700,7 @@ pub fn fetch_audio(track: &Track, reject: bool, ready: &dyn Fn()) -> Result<Trac
     {
         return Ok(t);
     }
-    let query = format!("{} {}", track.track_artist, track.title);
-    let mut candidates = search(
-        &format!("https://music.youtube.com/search?q={}#songs", url_encode(&query)),
-        true,
-    );
+    let mut candidates = search_songs(&format!("{} {}", track.track_artist, track.title));
 
     if reject {
         // Files fetched before matches were recorded came from the top songs
@@ -740,10 +722,7 @@ pub fn fetch_audio(track: &Track, reject: bool, ready: &dyn Fn()) -> Result<Trac
     // off versions (it's slower and mostly music videos).
     let ranked = |cs: &[Candidate]| cs.iter().enumerate().map(|(i, c)| score(c, i, track)).min();
     if ranked(&candidates).is_none_or(|best| best >= 50) {
-        let mut more = search(
-            &format!("ytsearch5:{} - {} audio", track.track_artist, track.title),
-            false,
-        );
+        let mut more = search_videos(&format!("{} - {} audio", track.track_artist, track.title));
         more.retain(|c| !rejected.contains(&c.id) && !candidates.iter().any(|k| k.id == c.id));
         candidates.extend(more);
     }
@@ -784,7 +763,7 @@ fn download(url: &str, track: &Track, id: &str, ready: &dyn Fn()) -> Result<Trac
         // It was already playing: a second download wouldn't help.
         Err(e) if started.get() => Err(e),
         Err(_) => {
-            let file = yt_dlp(url, &audio_dir().join(format!("{id}.dl.%(ext)s")))?;
+            let file = download_audio(&video_id(url), &audio_dir().join(format!("{id}.dl")))?;
             let t = file_into_library(&file, track)?;
             ready();
             Ok(t)
@@ -838,16 +817,11 @@ fn stream(url: &str, track: &Track, id: &str, ready: &dyn Fn()) -> Result<PathBu
         let _ = std::fs::remove_file(p);
     }
     use std::os::unix::process::CommandExt;
-    // yt-dlp hands the Opus stream to ffmpeg, which writes it out as Ogg a
-    // page at a time, the same file `yt-dlp -x` would have produced.
-    let script = r#"set -o pipefail
-yt-dlp --quiet --no-warnings --no-progress --no-playlist -f 'bestaudio[acodec=opus]' -o - "$1" 2>>"$3" \
-  | ffmpeg -nostdin -loglevel error -y -i pipe:0 -map 0:a -c:a copy -f ogg -flush_packets 1 -page_duration 200000 "$2" 2>>"$3" \
-  && touch "$4" || touch "$5""#;
-    let child = Command::new("bash")
-        .arg("-c")
-        .arg(script)
-        .arg("music-tui-fetch")
+    // This binary again, as `--fetch-stream` (see `fetch_stream`). After an
+    // upgrade the running binary's path is gone; the new one is on PATH.
+    let exe = std::env::current_exe().ok().filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from("music-tui"));
+    let child = Command::new(exe)
+        .arg("--fetch-stream")
         .args([url.as_ref(), file.as_os_str(), log.as_os_str(), done.as_os_str(), failed.as_os_str()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -959,42 +933,170 @@ fn link_track(path: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Run yt-dlp on one video, returning the downloaded file's path.
-fn yt_dlp(source: &str, template: &Path) -> Result<PathBuf> {
-    let out = Command::new("yt-dlp")
-        .args([
-            "--quiet",
-            "--no-warnings",
-            "--no-progress",
-            "--no-playlist",
-            // YouTube's best stream is Opus (~140 kbps); AAC only as a
-            // fallback. `-x` copies the audio out of its container
-            // unchanged (webm → .opus), with no re-encoding.
-            "-f",
-            "bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]",
-            "-x",
-            "--print",
-            "after_move:filepath",
-            "-o",
-        ])
-        .arg(template)
-        .arg(source)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => anyhow::anyhow!("yt-dlp not found in PATH"),
-            _ => e.into(),
-        })?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if let Some(file) = stdout.lines().rev().map(str::trim).find(|l| !l.is_empty()) {
-        let file = PathBuf::from(file);
-        if out.status.success() && file.exists() {
-            return Ok(file);
+/// `music-tui --fetch-stream URL FILE LOG DONE FAILED`: the download behind
+/// `stream`, run detached. The video's Opus stream goes to ffmpeg, which
+/// writes it out as Ogg a page at a time; then DONE or FAILED is touched,
+/// and a failure's reason is the last line of LOG.
+pub fn fetch_stream(args: &[String]) -> Result<()> {
+    let [url, file, log, done, failed] = args else { bail!("--fetch-stream needs URL FILE LOG DONE FAILED") };
+    let result = (|| -> Result<()> {
+        let p = yt_innertube::player(&video_id(url))?;
+        let s = p.streams.iter().filter(|s| !s.video && s.is_opus()).max_by_key(|s| s.bitrate.unwrap_or(0)).context("no Opus stream")?;
+        let errors = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+        let mut ffmpeg = Command::new("ffmpeg")
+            .args(["-nostdin", "-loglevel", "error", "-y", "-i", "pipe:0", "-map", "0:a", "-c:a", "copy", "-f", "ogg", "-flush_packets", "1", "-page_duration", "200000"])
+            .arg(file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(errors)
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("starting ffmpeg: {e}"))?;
+        let fed = read_ranged(s, p.user_agent, ffmpeg.stdin.take().expect("piped"));
+        let status = ffmpeg.wait()?;
+        fed?;
+        if !status.success() {
+            bail!("ffmpeg failed");
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => std::fs::write(done, "")?,
+        Err(e) => {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                let _ = writeln!(f, "{e:#}");
+            }
+            std::fs::write(failed, "")?;
         }
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let msg = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("download failed");
-    bail!("{}", msg.trim().trim_start_matches("ERROR: "))
+    Ok(())
+}
+
+/// The video id in a watch URL (or the id itself).
+fn video_id(url: &str) -> String {
+    url.split(['?', '&']).find_map(|p| p.strip_prefix("v=")).unwrap_or(url).to_string()
+}
+
+/// Copy a stream into `out` as it arrives, in 10 MB ranges: one long request
+/// is throttled to about twice playback speed.
+fn read_ranged(s: &yt_innertube::Stream, user_agent: &str, mut out: impl std::io::Write) -> Result<()> {
+    use std::io::Read;
+    const CHUNK: u64 = 10 << 20;
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_recv_response(Some(Duration::from_secs(15))).http_status_as_error(false).build().into();
+    let mut have = 0;
+    let mut fails = 0;
+    let mut buf = vec![0u8; 64 << 10];
+    while s.size.is_none_or(|t| have < t) {
+        let end = s.size.map_or(have + CHUNK, |t| t.min(have + CHUNK)) - 1;
+        let resp = agent.get(&s.url).header("User-Agent", user_agent).header("Range", format!("bytes={have}-{end}")).call();
+        let mut resp = match resp {
+            Ok(r) if r.status().as_u16() == 206 => r,
+            Ok(r) if r.status().as_u16() == 416 && have > 0 => break,
+            other => {
+                fails += 1;
+                if fails > 5 {
+                    bail!("{}", other.map(|r| format!("HTTP {}", r.status())).unwrap_or_else(|e| e.to_string()));
+                }
+                std::thread::sleep(Duration::from_secs(fails));
+                continue;
+            }
+        };
+        let mut body = resp.body_mut().as_reader();
+        let start = have;
+        loop {
+            match body.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    out.write_all(&buf[..n]).context("ffmpeg stopped reading")?;
+                    have += n as u64;
+                }
+            }
+        }
+        if have == start {
+            fails += 1;
+            if fails > 5 {
+                bail!("the download keeps breaking off");
+            }
+            continue;
+        }
+        fails = 0;
+        // Without a known size, a short range is the end.
+        if s.size.is_none() && have <= end {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Download one video's audio into `<base>.opus` (Opus, YouTube's best) or
+/// `<base>.m4a` (AAC, the fallback), copied out of its container unchanged
+/// (no re-encoding), and return the file's path.
+fn download_audio(video: &str, base: &Path) -> Result<PathBuf> {
+    let named = |ext: &str| {
+        let mut name = base.as_os_str().to_owned();
+        name.push(format!(".{ext}"));
+        PathBuf::from(name)
+    };
+    let p = yt_innertube::player(video)?;
+    let (input, out) = if let Some(s) = p.best_audio() {
+        let raw = named(&format!("part.{}", s.ext()));
+        let _ = std::fs::remove_file(&raw);
+        s.download(p.user_agent, &raw, |_, _| true)?;
+        (raw, named(if s.is_opus() { "opus" } else { "m4a" }))
+    } else if let Some(hls) = &p.hls {
+        if p.live {
+            bail!("this video is a live stream");
+        }
+        (PathBuf::from(hls_audio(hls, p.user_agent)?), named("m4a"))
+    } else {
+        bail!("no audio stream");
+    };
+    let hls = p.streams.is_empty();
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-loglevel", "error", "-y"]);
+    if hls {
+        cmd.args(["-user_agent", p.user_agent]);
+    }
+    let res = cmd.arg("-i").arg(&input).args(["-map", "0:a", "-c:a", "copy"]).arg(&out).stdin(Stdio::null()).stdout(Stdio::null()).output();
+    if !hls {
+        let _ = std::fs::remove_file(&input);
+    }
+    let res = res.map_err(|e| anyhow::anyhow!("running ffmpeg: {e}"))?;
+    if !res.status.success() || !out.exists() {
+        let _ = std::fs::remove_file(&out);
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        bail!("{}", stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("ffmpeg failed").trim());
+    }
+    Ok(out)
+}
+
+/// The best audio rendition in an HLS master playlist: the one the
+/// highest-bandwidth variant uses.
+fn hls_audio(master: &str, user_agent: &str) -> Result<String> {
+    let body = ureq::get(master).header("User-Agent", user_agent).call()?.body_mut().read_to_string()?;
+    let attr = |line: &str, key: &str| {
+        let rest = &line[line.find(&format!("{key}="))? + key.len() + 1..];
+        Some(match rest.strip_prefix('"') {
+            Some(q) => q[..q.find('"')?].to_string(),
+            None => rest.split(',').next()?.to_string(),
+        })
+    };
+    let best = body
+        .lines()
+        .filter(|l| l.starts_with("#EXT-X-STREAM-INF:"))
+        .max_by_key(|l| attr(l, "BANDWIDTH").and_then(|b| b.parse::<u64>().ok()).unwrap_or(0))
+        .and_then(|l| attr(l, "AUDIO"));
+    let media: Vec<(Option<String>, String)> = body
+        .lines()
+        .filter(|l| l.starts_with("#EXT-X-MEDIA:") && attr(l, "TYPE").as_deref() == Some("AUDIO"))
+        .filter_map(|l| Some((attr(l, "GROUP-ID"), attr(l, "URI")?)))
+        .collect();
+    media
+        .iter()
+        .find(|(g, _)| best.is_some() && *g == best)
+        .or(media.last())
+        .map(|(_, uri)| uri.clone())
+        .context("no audio in the HLS playlist")
 }
 
 /// Write `track`'s metadata (and cover, if any) to the audio file at `file`,

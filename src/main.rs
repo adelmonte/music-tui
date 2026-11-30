@@ -45,6 +45,9 @@ fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("serve") {
         return serve::main(&args[2..]);
     }
+    if args.get(1).map(String::as_str) == Some("--fetch-stream") {
+        return spotify::fetch_stream(&args[2..]);
+    }
     // Handle remote-control flags before touching the audio device or display.
     if let Some(cmd) = ipc::parse_flag() {
         if let Err(e) = ipc::send_cmd(&cmd) {

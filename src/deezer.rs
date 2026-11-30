@@ -5,7 +5,6 @@
 //! fetched from YouTube on play exactly like imported ones.
 
 use std::collections::HashSet;
-use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -462,25 +461,16 @@ pub fn track_cover(id: &str) -> Option<String> {
 
 /// Anonymous YouTube Music song search. Results carry only a title.
 fn ytm_search(q: &str) -> Vec<Item> {
-    let Ok(out) = Command::new("yt-dlp")
-        .args(["--flat-playlist", "--no-warnings", "--playlist-items", "1:15", "--print"])
-        .arg("%(id)s\t%(title)s")
-        .arg(format!("https://music.youtube.com/search?q={q}#songs"))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let (id, title) = l.split_once('\t')?;
-            (id.len() == 11).then(|| {
+    yt_innertube::music_search(q)
+        .unwrap_or_default()
+        .into_iter()
+        .take(15)
+        .filter_map(|t| {
+            (t.id.len() == 11).then(|| {
                 Item::Track(Track {
                     id: 0,
-                    path: spotify::audio_dir().join(format!("yt-{id}.m4a")),
-                    title: title.to_string(),
+                    path: spotify::audio_dir().join(format!("yt-{}.m4a", t.id)),
+                    title: t.title,
                     track_artist: "YouTube Music".into(),
                     album_artist: "YouTube Music".into(),
                     album: String::new(),

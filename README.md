@@ -52,13 +52,12 @@ Spotify, YouTube, or Deezer account is needed.
 
 ## Requirements for streaming
 
-The Spotify, Explore, Radio and Podcasts tabs need these on your `PATH`:
+The Spotify, Explore, Radio and Podcasts tabs need [`ffmpeg`](https://ffmpeg.org/) on your
+`PATH`: it writes songs out as they download, and plays radio stations and podcast episodes.
+Songs are found and downloaded from YouTube by music-tui itself (through the `yt-innertube`
+library); yt-dlp is not needed.
 
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp): finds and downloads songs (Spotify and Explore)
-- [`ffmpeg`](https://ffmpeg.org/): writes songs out as they download, and plays radio
-  stations and podcast episodes
-
-On Arch: `sudo pacman -S yt-dlp ffmpeg`. The local library works without them.
+On Arch: `sudo pacman -S ffmpeg`. The local library works without it.
 
 ## Install
 
@@ -148,7 +147,7 @@ queue to the selected playlist, `d` delete a playlist, `x` remove a track, `Ente
 
 Turn on the **Spotify** and **Explore** tabs in Settings. Neither one logs in to anything:
 your library comes from a CSV export you make once, songs are found on YouTube Music and
-downloaded with `yt-dlp`, and Explore uses Deezer's public API.
+downloaded straight from YouTube, and Explore uses Deezer's public API.
 
 ### Exporting your Spotify library
 
