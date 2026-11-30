@@ -18,8 +18,21 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
 
     if app.show_help {
-        // Any key dismisses the help overlay.
-        app.show_help = false;
+        // Scroll keys scroll; any other key dismisses the help overlay.
+        let s = app.help_scroll;
+        app.help_scroll = match key.code {
+            KeyCode::Char('j') | KeyCode::Down => s.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => s.saturating_sub(1),
+            KeyCode::PageDown | KeyCode::Char(' ') => s.saturating_add(10),
+            KeyCode::PageUp => s.saturating_sub(10),
+            KeyCode::Char('g') | KeyCode::Home => 0,
+            KeyCode::Char('G') | KeyCode::End => app.help_max,
+            _ => {
+                app.show_help = false;
+                return;
+            }
+        }
+        .min(app.help_max);
         return;
     }
 
@@ -297,6 +310,15 @@ pub fn handle_mouse(app: &mut App, ev: MouseEvent) {
             }
             MouseEventKind::ScrollDown => menu.step(1),
             MouseEventKind::ScrollUp => menu.step(-1),
+            _ => {}
+        }
+        return;
+    }
+    if app.show_help {
+        match ev.kind {
+            MouseEventKind::ScrollDown => app.help_scroll = (app.help_scroll + 3).min(app.help_max),
+            MouseEventKind::ScrollUp => app.help_scroll = app.help_scroll.saturating_sub(3),
+            MouseEventKind::Down(_) => app.show_help = false,
             _ => {}
         }
         return;

@@ -589,6 +589,9 @@ pub struct App {
     pub repeat: RepeatMode,
 
     pub show_help: bool,
+    pub help_scroll: u16,
+    /// Set by the last draw, to clamp scrolling.
+    pub help_max: u16,
     /// Shortcuts drawn over the screen (`?`).
     pub show_keys: bool,
     pub keymap: crate::keys::Keymap,
@@ -770,6 +773,8 @@ impl App {
             shuffle: false,
             repeat: RepeatMode::Off,
             show_help: false,
+            help_scroll: 0,
+            help_max: 0,
             status: String::new(),
             now_playing: String::new(),
             notify_until: None,

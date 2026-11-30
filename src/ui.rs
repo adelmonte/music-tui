@@ -67,7 +67,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Paragraph::new(line).block(block), popup);
     }
     if app.show_help {
-        draw_help(f, f.area(), app.tab, app.theme, &app.keymap);
+        app.help_max = draw_help(f, f.area(), app.tab, app.theme, &app.keymap, app.help_scroll);
+        app.help_scroll = app.help_scroll.min(app.help_max);
     }
     if app.show_art_popup {
         draw_art_popup(f, app);
@@ -1360,88 +1361,89 @@ fn draw_transport(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-/// Split items with these heights, in order, into at most `n` columns so
-/// the tallest column is as short as possible (each break also saves the
-/// blank line between sections).
-fn balanced_columns(heights: &[usize], n: usize) -> Vec<Vec<usize>> {
-    fn best(h: &[usize], from: usize, n: usize) -> (usize, Vec<usize>) {
-        let rest: usize = h[from..].iter().sum();
-        if n == 1 || from + 1 >= h.len() {
-            return (rest, vec![h.len()]);
-        }
-        let mut top = (usize::MAX, Vec::new());
-        let mut col = 0;
-        for end in from + 1..h.len() {
-            col += h[end - 1];
-            let (tail, mut cuts) = best(h, end, n - 1);
-            let tallest = col.max(tail);
-            if tallest < top.0 {
-                cuts.insert(0, end);
-                top = (tallest, cuts);
-            }
-        }
-        if rest < top.0 { (rest, vec![h.len()]) } else { top }
-    }
-    let mut start = 0;
-    best(heights, 0, n.max(1))
-        .1
-        .into_iter()
-        .map(|end| {
-            let col = (start..end).collect();
-            start = end;
-            col
-        })
-        .filter(|c: &Vec<usize>| !c.is_empty())
-        .collect()
+/// One row of the help panel.
+enum HelpRow {
+    Section(String),
+    /// keys, description, config name (may be empty)
+    Key(String, String, String),
+    Text(String),
 }
 
-/// The help panel: every shortcut from the live keymap, grouped by task,
-/// in balanced columns. The current tab's section comes first.
-fn draw_help(f: &mut Frame, area: Rect, tab: Tab, t: Theme, km: &crate::keys::Keymap) {
+/// Word-wrap `text` to `width` cells. Never returns an empty list.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in text.split(' ') {
+        let need = if cur.is_empty() { word.chars().count() } else { cur.chars().count() + 1 + word.chars().count() };
+        if need > width && !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+        // A single word longer than the line is hard-split.
+        while cur.chars().count() > width {
+            let head: String = cur.chars().take(width).collect();
+            cur = cur[head.len()..].to_string();
+            lines.push(head);
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+/// Every shortcut from the live keymap, grouped by task. The current tab's
+/// section comes first.
+fn help_rows(tab: Tab, km: &crate::keys::Keymap) -> Vec<HelpRow> {
     use crate::keys::ACTIONS;
-    let mut sections: Vec<(&str, Vec<(String, &str)>)> = Vec::new();
-    for &(_, action, _, group, desc) in ACTIONS {
+    let mut sections: Vec<(&str, Vec<(String, &str, String)>)> = Vec::new();
+    for &(name, action, _, group, desc) in ACTIONS {
         if matches!(action, Action::Tab2 | Action::Tab3 | Action::Tab4 | Action::Tab5 | Action::Tab6 | Action::Tab7) {
             continue;
         }
         let keys = km.keys(action);
-        let (key, desc) = if action == Action::Tab1 {
+        let (key, desc, name) = if action == Action::Tab1 {
             let ends: Vec<String> = [Action::Tab1, Action::Tab7].iter().map(|a| km.label(*a)).collect();
-            (format!("{} – {}", ends[0], ends[1]), "Switch tab")
+            (format!("{} – {}", ends[0], ends[1]), "Switch tab", "tab_1 – tab_7".to_string())
         } else {
             // A second key only when both stay short.
             let labels: Vec<String> = keys.iter().take(2).map(|c| c.label()).collect();
             let both = labels.join("  ");
             let key = if both.chars().count() <= 8 { both } else { labels.first().cloned().unwrap_or_default() };
-            (key, desc)
+            (key, desc, name.to_string())
         };
         if key.trim().is_empty() || key == " – " {
             continue;
         }
         match sections.iter_mut().find(|s| s.0 == group) {
-            Some(s) => s.1.push((key, desc)),
-            None => sections.push((group, vec![(key, desc)])),
+            Some(s) => s.1.push((key, desc, name)),
+            None => sections.push((group, vec![(key, desc, name)])),
         }
     }
+    let plain = |v: &[(&str, &'static str)]| v.iter().map(|&(k, d)| (k.to_string(), d, String::new())).collect::<Vec<_>>();
     sections.push((
         "Mouse",
-        vec![
-            ("right-click".into(), "menu, with each key"),
-            ("double-click".into(), "play"),
-            ("middle-click".into(), "add to queue"),
-            ("drag".into(), "seek · volume · scroll"),
-            ("drag divider".into(), "resize panes"),
-        ],
+        plain(&[
+            ("right-click", "menu, with each key"),
+            ("double-click", "play"),
+            ("middle-click", "add to queue"),
+            ("drag", "seek · volume · scroll"),
+            ("drag divider", "resize panes"),
+        ]),
     ));
     sections.push((
         "Search editing",
-        vec![
-            ("^A  ^E".into(), "start / end of line"),
-            ("^W  Alt+⌫".into(), "delete word"),
-            ("^U  ^K".into(), "delete to start / end"),
-            ("^Y".into(), "paste deleted text"),
-            ("Alt+B  Alt+F".into(), "word left / right"),
-        ],
+        plain(&[
+            ("^A  ^E", "start / end of line"),
+            ("^W  Alt+⌫", "delete word"),
+            ("^U  ^K", "delete to start / end"),
+            ("^Y", "paste deleted text"),
+            ("Alt+B  Alt+F", "word left / right"),
+        ]),
     ));
     // The section for the tab in use goes first.
     let mine = match tab {
@@ -1453,70 +1455,89 @@ fn draw_help(f: &mut Frame, area: Rect, tab: Tab, t: Theme, km: &crate::keys::Ke
         let s = sections.remove(i);
         sections.insert(0, s);
     }
+    let mut rows = Vec::new();
+    for (name, entries) in sections {
+        rows.push(HelpRow::Section(name.to_string()));
+        rows.extend(entries.into_iter().map(|(k, d, n)| HelpRow::Key(k, d.to_string(), n)));
+    }
+    rows.push(HelpRow::Section("Rebinding".into()));
+    rows.push(HelpRow::Text("Change any of these under [keys] in config.toml, using the faint names on the right.".into()));
+    rows
+}
 
-    let w = area.width.saturating_sub(4).min(120);
-    let ncols: usize = if w >= 105 { 3 } else if w >= 68 { 2 } else { 1 };
-    // Split the sections, in order, into columns with the shortest tallest
-    // column (a blank line separates sections).
-    let heights: Vec<usize> = sections.iter().map(|s| s.1.len() + 2).collect();
-    let cols = balanced_columns(&heights, ncols);
-    let col_w = (w.saturating_sub(2) / ncols as u16) as usize;
-    let col_lines: Vec<Vec<Line>> = cols
-        .iter()
-        .map(|idxs| {
-            let mut lines = Vec::new();
-            for (n, &i) in idxs.iter().enumerate() {
-                if n > 0 {
+/// The help panel, sized to its table and scrollable. Returns the max scroll
+/// so input can clamp.
+fn draw_help(f: &mut Frame, area: Rect, tab: Tab, t: Theme, km: &crate::keys::Keymap, scroll: u16) -> u16 {
+    let rows = help_rows(tab, km);
+    let title = " Keyboard shortcuts ";
+    let keys = || rows.iter().filter_map(|r| if let HelpRow::Key(k, d, n) = r { Some((k, d, n)) } else { None });
+    let key_w = keys().map(|e| e.0.chars().count()).max().unwrap_or(8).min(18);
+    let name_w = keys().map(|e| e.2.chars().count()).max().unwrap_or(0).min(20);
+    let longest = keys().map(|e| e.1.chars().count()).max().unwrap_or(30);
+    // Size the popup to the table, so the columns sit close together.
+    let room = area.width.saturating_sub(10) as usize;
+    let fixed = |names: bool| key_w + 3 + if names { name_w + 3 } else { 0 };
+    let show_names = name_w > 0 && room >= fixed(true) + 30;
+    let desc_w = longest.min(60).min(room.saturating_sub(fixed(show_names))).max(10);
+    let pw = ((fixed(show_names) + desc_w) as u16 + 6).max(title.len() as u16 + 8).min(area.width);
+    let w = pw.saturating_sub(6) as usize;
+    // Each section's description column is only as wide as its longest entry.
+    let mut sec_w = vec![0usize; rows.len()];
+    let mut start = 0;
+    for i in 0..=rows.len() {
+        if i == rows.len() || matches!(rows[i], HelpRow::Section(_)) {
+            let m = rows[start..i].iter().filter_map(|r| if let HelpRow::Key(_, d, _) = r { Some(d.chars().count()) } else { None }).max().unwrap_or(0);
+            sec_w[start..i].fill(m.min(desc_w));
+            start = i;
+        }
+    }
+    let accent = Style::default().fg(t.accent);
+    let dim = Style::default().fg(t.muted);
+    let mut lines: Vec<Line> = Vec::new();
+    for (ri, r) in rows.iter().enumerate() {
+        let desc_w = sec_w[ri];
+        match r {
+            HelpRow::Section(s) => {
+                if !lines.is_empty() {
                     lines.push(Line::raw(""));
                 }
-                let (name, entries) = &sections[i];
-                // The current tab's section header is filled in.
-                let here = mine.is_some() && i == 0;
-                let label = format!(" {name} ");
-                let label_style = if here {
-                    Style::default().fg(t.selection_fg).bg(t.accent).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
-                };
-                let rule = col_w.saturating_sub(label.chars().count() + 3);
-                lines.push(Line::from(vec![
-                    Span::styled("─", Style::default().fg(t.border)),
-                    Span::styled(label, label_style),
-                    Span::styled("─".repeat(rule), Style::default().fg(t.border)),
-                ]));
-                let key_w = entries.iter().map(|e| e.0.chars().count()).max().unwrap_or(1).min(col_w / 2);
-                for (key, desc) in entries {
-                    let key = fit(key, key_w);
-                    let pad = key_w.saturating_sub(key.chars().count());
-                    lines.push(Line::from(vec![
-                        Span::styled(format!(" {}{key}  ", " ".repeat(pad)), Style::default().fg(t.accent).add_modifier(Modifier::BOLD)),
-                        Span::raw(fit(desc, col_w.saturating_sub(key_w + 4))),
-                    ]));
+                let rule = w.saturating_sub(s.chars().count() + 1);
+                lines.push(Line::from(vec![Span::styled(format!("{s} "), accent), Span::styled("─".repeat(rule), Style::default().fg(t.border))]));
+            }
+            HelpRow::Key(k, d, n) => {
+                for (i, part) in wrap(d, desc_w).into_iter().enumerate() {
+                    let key = if i == 0 { fit(k, key_w) } else { " ".repeat(key_w) };
+                    let mut spans = vec![Span::styled(format!(" {key}  "), accent), Span::raw(format!("{part:<desc_w$}"))];
+                    if show_names && i == 0 && !n.is_empty() {
+                        spans.push(Span::styled(format!("   {}", fit(n, name_w)), Style::default().fg(t.dim)));
+                    }
+                    lines.push(Line::from(spans));
                 }
             }
-            lines
-        })
-        .collect();
-
-    let rows = col_lines.iter().map(Vec::len).max().unwrap_or(0) as u16;
-    let h = (rows + 4).min(area.height);
-    let popup = Rect::new(area.x + area.width.saturating_sub(w) / 2, area.y + area.height.saturating_sub(h) / 2, w, h);
+            HelpRow::Text(s) => {
+                for part in wrap(s, w.saturating_sub(1)) {
+                    lines.push(Line::from(Span::styled(format!(" {part}"), dim)));
+                }
+            }
+        }
+    }
+    let ph = (lines.len() as u16 + 4).min(area.height.saturating_sub(2).max(5)).min(area.height);
+    let popup = Rect::new(area.x + area.width.saturating_sub(pw) / 2, area.y + area.height.saturating_sub(ph) / 2, pw, ph);
+    let body_h = ph.saturating_sub(4);
+    let max_scroll = (lines.len() as u16).saturating_sub(body_h);
+    let scroll = scroll.min(max_scroll);
+    let pos = if max_scroll == 0 { String::new() } else { format!("{}% · ", scroll as usize * 100 / max_scroll as usize) };
     f.render_widget(Clear, popup);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(Line::from(Span::styled(" Keyboard shortcuts ", Style::default().fg(t.accent).add_modifier(Modifier::BOLD))))
-        .title_bottom(
-            Line::from(Span::styled(" change them under [keys] in config.toml · any key closes ", Style::default().fg(t.muted)))
-                .right_aligned(),
-        )
-        .border_style(Style::default().fg(t.accent))
-        .padding(ratatui::widgets::Padding::new(1, 1, 1, 0));
+        .title(Line::from(Span::styled(title, accent.add_modifier(Modifier::BOLD))))
+        .title_bottom(Line::from(Span::styled(format!(" {pos}j/k scroll · Esc close "), dim)).right_aligned())
+        .border_style(accent)
+        .padding(ratatui::widgets::Padding::new(2, 2, 1, 1));
     let inner = block.inner(popup);
     f.render_widget(block, popup);
-    let parts = Layout::horizontal(vec![Constraint::Ratio(1, ncols as u32); ncols]).split(inner);
-    for (lines, rect) in col_lines.into_iter().zip(parts.iter()) {
-        f.render_widget(Paragraph::new(lines), *rect);
-    }
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
+    max_scroll
 }
 
 // --- helpers -------------------------------------------------------------
@@ -1662,3 +1683,48 @@ fn strip_year_bracket(s: &str) -> &str {
     s
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn render_help(w: u16, h: u16, scroll: u16) -> (String, u16) {
+        let (km, _) = crate::keys::Keymap::new(&std::collections::HashMap::new(), false);
+        let t = Theme { accent: Color::Cyan, selection_fg: Color::Black, border: Color::DarkGray, dim: Color::DarkGray, muted: Color::Gray, menu_bg: Color::Black, menu_highlight: Color::Blue };
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut max = 0;
+        term.draw(|f| max = draw_help(f, f.area(), Tab::Local, t, &km, scroll)).unwrap();
+        let buf = term.backend().buffer();
+        let text = (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n");
+        if std::env::var_os("MUSIC_TUI_DUMP_HELP").is_some() {
+            eprintln!("{text}");
+        }
+        (text, max)
+    }
+
+    #[test]
+    fn wraps_on_words() {
+        assert_eq!(wrap("one two three four", 9), vec!["one two", "three", "four"]);
+        assert_eq!(wrap("", 5), vec![String::new()]);
+        assert_eq!(wrap("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
+    }
+
+    #[test]
+    fn help_scrolls_and_never_truncates() {
+        let (text, max) = render_help(100, 30, 0);
+        assert!(max > 0);
+        assert!(text.contains("0% · j/k scroll · Esc close"));
+        assert!(!text.contains('…'));
+        let (text, _) = render_help(100, 30, u16::MAX);
+        assert!(text.contains("100% · j/k scroll"));
+        assert!(text.contains("config.toml"));
+        let (text, max) = render_help(120, 200, 0);
+        assert_eq!(max, 0);
+        assert!(text.contains(" j/k scroll · Esc close"));
+        assert!(!text.contains('%'));
+        let (text, _) = render_help(44, 30, 30);
+        assert!(text.lines().all(|l| l.chars().count() <= 44));
+    }
+}

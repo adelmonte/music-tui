@@ -29,7 +29,10 @@ impl App {
         match action {
             A::Quit => self.should_quit = true,
             A::ShowKeys => self.show_keys = !self.show_keys,
-            A::Help => self.show_help = true,
+            A::Help => {
+                self.show_help = true;
+                self.help_scroll = 0;
+            }
             A::Art => self.open_art_popup(),
             A::Tab1 | A::Tab2 | A::Tab3 | A::Tab4 | A::Tab5 | A::Tab6 | A::Tab7 => {
                 let n = [A::Tab1, A::Tab2, A::Tab3, A::Tab4, A::Tab5, A::Tab6, A::Tab7].iter().position(|a| *a == action).unwrap_or(0);
