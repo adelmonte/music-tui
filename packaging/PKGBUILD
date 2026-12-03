@@ -1,6 +1,6 @@
 # Maintainer: adelmonte
 pkgname=music-tui
-pkgver=0.3.2
+pkgver=0.3.3
 pkgrel=1
 pkgdesc='A keyboard and mouse-driven terminal music player built with ratatui'
 arch=('x86_64')
