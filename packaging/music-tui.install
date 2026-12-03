@@ -3,7 +3,7 @@ post_install() {
     echo "==> music-tui installed."
     echo "On first launch open the Settings tab (the last one), set your music"
     echo "directory (e), then scan it (r). The Spotify, Explore, Radio and"
-    echo "Podcasts tabs need ffmpeg. Sync between devices runs as the user unit"
-    echo "music-tui-sync.service (see the README's Sync section)."
+    echo "Podcasts tabs need ffmpeg. Sync between devices is 'music-tui serve'"
+    echo "(see the README's Sync section)."
     echo
 }

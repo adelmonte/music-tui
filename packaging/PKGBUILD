@@ -40,7 +40,6 @@ check() {
 package() {
   cd "$pkgname-$pkgver"
   install -Dm755 target/${CARGO_BUILD_TARGET:-.}/release/music-tui "$pkgdir/usr/bin/music-tui"
-  install -Dm644 contrib/music-tui-sync.service "$pkgdir/usr/lib/systemd/user/music-tui-sync.service"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
