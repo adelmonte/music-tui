@@ -2370,8 +2370,9 @@ impl App {
         }
     }
 
-    /// Personal home sections from Liked Songs: a radio for each of the
-    /// three latest likes, and recent releases by the artists liked most.
+    /// Personal home sections from Liked Songs: a radio for each of three
+    /// liked songs (a new pick each day), and recent releases by the artists
+    /// liked most.
     fn request_personal_sections(&mut self) {
         let Some(liked) = self.sp_store.iter().find(|p| p.name == spotify::LIKED).cloned() else { return };
         let known: HashSet<(String, String)> = liked
@@ -2384,17 +2385,29 @@ impl App {
         let mut newest: Vec<&Track> = liked.tracks.iter().collect();
         newest.sort_by(|a, b| b.id.cmp(&a.id));
         let mut artists = HashSet::new();
-        let seeds: Vec<Track> = newest.iter().filter(|t| artists.insert(main(t))).take(3).map(|t| (*t).clone()).collect();
+        let by_artist: Vec<Track> = newest.iter().filter(|t| artists.insert(main(t))).map(|t| (*t).clone()).collect();
+        // Two seeds from the latest likes and one from older ones, the same
+        // all day and different tomorrow.
+        let (recent, older) = by_artist.split_at(by_artist.len().min(12));
+        let (mut recent, mut older) = (recent.to_vec(), older.to_vec());
+        shuffle(&mut recent, day_seed("recent"));
+        shuffle(&mut older, day_seed("older"));
+        let mut seeds: Vec<Track> = recent.iter().take(2).cloned().collect();
+        seeds.extend(older.iter().take(3 - seeds.len()).cloned());
+        seeds.extend(recent.iter().skip(2).take(3 - seeds.len()).cloned());
         for seed in seeds {
             let tx = self.br_tx.clone();
             let known = known.clone();
             std::thread::spawn(move || {
-                if let Ok(mut view) = deezer::radio(&seed, 30) {
+                if let Ok(mut view) = deezer::radio(&seed, 60) {
                     view.title = format!("Because you liked {}", seed.title);
                     view.items.retain(|i| match i {
                         deezer::Item::Track(t) => !known.contains(&(t.track_artist.to_lowercase(), t.title.to_lowercase())),
                         _ => true,
                     });
+                    // A different 30 of the radio, in a different order, each day.
+                    shuffle(&mut view.items, day_seed(&seed.path.to_string_lossy()));
+                    view.items.truncate(30);
                     let _ = tx.send(BrMsg::ForYou(view));
                 }
             });
@@ -4544,4 +4557,21 @@ mod tests {
 pub fn fmt_speed(s: f32) -> String {
     let t = format!("{s:.2}");
     format!("{}×", t.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// Changes once a day: what the personal radios vary by.
+fn day_seed(salt: &str) -> u64 {
+    let day = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400);
+    salt.bytes().fold(day ^ 0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// Fisher-Yates over an xorshift sequence from `seed`.
+fn shuffle<T>(v: &mut [T], seed: u64) {
+    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    for i in (1..v.len()).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.swap(i, (x % (i as u64 + 1)) as usize);
+    }
 }
