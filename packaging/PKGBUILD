@@ -1,0 +1,46 @@
+# Maintainer: adelmonte
+pkgname=music-tui
+pkgver=0.3.2
+pkgrel=1
+pkgdesc='A keyboard and mouse-driven terminal music player built with ratatui'
+arch=('x86_64')
+url='https://github.com/adelmonte/music-tui'
+license=('MIT')
+depends=('alsa-lib' 'gcc-libs' 'glibc')
+makedepends=('cargo' 'cmake' 'clang')
+optdepends=('ffmpeg: the Spotify and Explore tabs (writing songs out as they download), and the Radio and Podcasts tabs')
+install=music-tui.install
+# The tarball also holds yt-innertube (a path dependency, ../yt-innertube), unpacked beside
+# the sources; deploy bundles it.
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+# rusqlite bundles sqlite3.c; under makepkg's -flto=auto it yields LTO objects rust-lld can't
+# resolve (undefined sqlite3_* symbols).
+options=('!lto')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/${CARGO_BUILD_TARGET:-.}/release/music-tui "$pkgdir/usr/bin/music-tui"
+  install -Dm644 contrib/music-tui-sync.service "$pkgdir/usr/lib/systemd/user/music-tui-sync.service"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
