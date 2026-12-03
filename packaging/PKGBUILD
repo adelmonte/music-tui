@@ -13,7 +13,7 @@ install=music-tui.install
 # The tarball also holds yt-innertube (a path dependency, ../yt-innertube), unpacked beside
 # the sources; deploy bundles it.
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('67fcf399fff82dd85665cca4a84e22d3acc2144d6448504e70663c2027db6938')
 # rusqlite bundles sqlite3.c; under makepkg's -flto=auto it yields LTO objects rust-lld can't
 # resolve (undefined sqlite3_* symbols).
 options=('!lto')
