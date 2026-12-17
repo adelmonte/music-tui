@@ -1,7 +1,6 @@
 # music-tui
 
-> Companions: **[music-android](https://github.com/adelmonte/music-android)** on the phone and
-> **[music-kodi](https://github.com/adelmonte/music-kodi)** in Kodi, with your playlists, radio and podcasts.
+> Companion: **[music-android](https://github.com/adelmonte/music-android)** on the phone, with your playlists, radio and podcasts.
 
 <p align="center">
   <img src="screenshots/tour.webp" alt="music-tui: Spotify, Explore and Local tabs" width="900">
@@ -292,9 +291,8 @@ The flag invocation connects, sends the command, and exits immediately.
 ## Sync
 
 Pause a song on one device and the others open at that song and position:
-music-tui, [music-android](https://github.com/adelmonte/music-android) and
-[music-kodi](https://github.com/adelmonte/music-kodi) share the queue, the
-current song and where it stopped through a small server you run yourself.
+music-tui and [music-android](https://github.com/adelmonte/music-android)
+share the queue, the current song and where it stopped through a small server you run yourself.
 There's no public server: sync is off until you point the apps at yours.
 
 Each app pushes its queue and position when you pause, change song or quit (and
@@ -369,8 +367,7 @@ key = "the key from add-user"
 device = "laptop"          # optional; how it's named to the others (default: the hostname)
 ```
 
-In music-android: *Settings → Sync*. In music-kodi: the add-on's settings, *Sync*,
-and the *Continue* item at the top of its menu.
+In music-android: *Settings → Sync*.
 
 ## Configuration
 
