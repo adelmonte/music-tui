@@ -4956,7 +4956,8 @@ dependencies = [
 
 [[package]]
 name = "yt-innertube"
-version = "0.1.0"
+version = "0.1.1"
+source = "git+https://github.com/adelmonte/yt-innertube?tag=v0.1.1#8c73428973e77a7fd09853b1081260d84fcda67f"
 dependencies = [
  "anyhow",
  "rquickjs",

@@ -33,4 +33,4 @@ toml = "1.1.2"
 toml_edit = "0.25.12"
 ureq = "3.5.1"
 walkdir = "2.5.0"
-yt-innertube = { path = "../yt-innertube" }
+yt-innertube = { git = "https://github.com/adelmonte/yt-innertube", tag = "v0.1.1" }
