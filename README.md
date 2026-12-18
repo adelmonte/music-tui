@@ -53,7 +53,7 @@ Spotify, YouTube, or Deezer account is needed.
 
 The Spotify, Explore, Radio and Podcasts tabs need [`ffmpeg`](https://ffmpeg.org/) on your
 `PATH`: it writes songs out as they download, and plays radio stations and podcast episodes.
-Songs are found and downloaded from YouTube by music-tui itself (through the `yt-innertube`
+Songs are found and downloaded from YouTube by music-tui itself (through [`yt-innertube`](https://github.com/adelmonte/yt-innertube)
 library); yt-dlp is not needed.
 
 On Arch: `sudo pacman -S ffmpeg`. The local library works without it.
