@@ -11,7 +11,7 @@ makedepends=('cargo' 'cmake' 'clang')
 optdepends=('ffmpeg: the Spotify and Explore tabs (writing songs out as they download), and the Radio and Podcasts tabs')
 install=music-tui.install
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('cd8d806a8bfe5f80a1ca24906bfd814e17537d63922752b2c4d89df8ff753155')
+sha256sums=('e5e63b9e4838338afedc2b0fc8c498ea80651b00bd0fb434b75136f2d07ddd50')
 # rusqlite bundles sqlite3.c; under makepkg's -flto=auto it yields LTO objects rust-lld can't
 # resolve (undefined sqlite3_* symbols).
 options=('!lto')
