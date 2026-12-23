@@ -129,6 +129,7 @@ fn main() -> Result<()> {
     let res = run(&mut terminal, &mut app, cmd_rx, mpris, remote);
     app.save_session();
     app.sync_on_quit();
+    app.discard_unsaved();
 
     let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     let _ = execute!(stdout(), DisableMouseCapture);

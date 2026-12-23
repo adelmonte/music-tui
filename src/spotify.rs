@@ -807,9 +807,76 @@ pub fn pending_downloads() -> Vec<Track> {
         .collect()
 }
 
+/// Marks a song fetched with song caching off, to be deleted after playing.
+/// On disk, so one left by a crash is still cleared at the next launch.
+fn unsaved_path(id: &str) -> PathBuf {
+    audio_dir().join(format!("{id}.unsaved.mark"))
+}
+
+pub fn mark_unsaved(path: &Path) {
+    if let Some(id) = track_id(path) {
+        let _ = std::fs::create_dir_all(audio_dir());
+        let _ = std::fs::write(unsaved_path(&id), "");
+    }
+}
+
+/// Keep a song after all.
+pub fn clear_unsaved(path: &Path) {
+    if let Some(id) = track_id(path) {
+        let _ = std::fs::remove_file(unsaved_path(&id));
+    }
+}
+
+/// The per-id paths of the songs marked by `mark_unsaved`.
+pub fn unsaved_songs() -> Vec<PathBuf> {
+    std::fs::read_dir(audio_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(audio_dir().join(format!("{}.m4a", e.file_name().to_str()?.strip_suffix(".unsaved.mark")?))))
+        .collect()
+}
+
+/// True while a process is still downloading this song.
+pub fn downloading(path: &Path) -> bool {
+    track_id(path).is_some_and(|id| download_alive(&id))
+}
+
+/// Set on quitting, so a stopped download isn't retried with another video.
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn close_downloads() {
+    CLOSING.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Stop a download this session started, with its ffmpeg.
+pub fn stop_download(path: &Path) {
+    let Some(id) = track_id(path) else { return };
+    let pid = std::fs::read_to_string(pending_path(&id)).ok().and_then(|s| toml::from_str::<Pending>(&s).ok()).map(|p| p.pid);
+    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1)
+        && download_alive(&id)
+    {
+        // SAFETY: a plain signal to the group `stream` gave the download.
+        unsafe { libc::kill(-pid, libc::SIGTERM) };
+    }
+}
+
+/// Delete an unsaved song and whatever its download left.
+pub fn discard(path: &Path) {
+    let Some(id) = track_id(path) else { return };
+    remove_fetched(path);
+    let file = stream_path(&id);
+    for p in stream_marks(&file).iter().flatten().chain([&file, &file.with_extension("log"), &pending_path(&id), &unsaved_path(&id)]) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 /// Start streaming `url` into the track's stream file, in a process of its
 /// own so it finishes even if the app is closed. Returns the finished file.
 fn stream(url: &str, track: &Track, id: &str, ready: &dyn Fn()) -> Result<PathBuf> {
+    if CLOSING.load(std::sync::atomic::Ordering::SeqCst) {
+        bail!("closing");
+    }
     let file = stream_path(id);
     let [done, failed] = stream_marks(&file).expect("stream path");
     let log = file.with_extension("log");

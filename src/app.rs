@@ -179,6 +179,7 @@ pub enum SettingRow {
     Rescan,
     Gapless,
     KeepGoing,
+    CacheSongs,
     CacheAllArt,
     SortArticles,
     Thumbnails,
@@ -636,6 +637,8 @@ pub struct App {
     pub cache_stats: Option<(DirStats, DirStats, DirStats)>,
     cache_stats_at: Option<Instant>,
 
+    /// Songs fetched with song caching off, deleted once done with.
+    unsaved: HashSet<PathBuf>,
     pub should_quit: bool,
 
     pub rects: Rects,
@@ -795,6 +798,7 @@ impl App {
             cover_gen: Default::default(),
             radio_extending: false,
             radio_seed: None,
+            unsaved: HashSet::new(),
             should_quit: false,
             rects: Rects::default(),
             art_proto: None,
@@ -834,8 +838,15 @@ impl App {
         }
         // Downloads an earlier session left unfinished (they may still be
         // running): see them through, so the songs end up in the library.
+        // With song caching off there's nothing to finish them for.
+        app.unsaved = spotify::unsaved_songs().into_iter().collect();
         for track in spotify::pending_downloads() {
-            app.request_fetch(&track, false);
+            if app.config.playback.cache_songs && !app.unsaved.contains(&track.path) {
+                app.request_fetch(&track, false);
+            } else {
+                spotify::mark_unsaved(&track.path);
+                app.unsaved.insert(track.path);
+            }
         }
         app.restore_session();
         app.sync_start();
@@ -2159,6 +2170,7 @@ impl App {
             Header("Playback"),
             Gapless,
             KeepGoing,
+            CacheSongs,
             Header("Appearance"),
             Thumbnails,
             CacheAllArt,
@@ -2220,6 +2232,7 @@ impl App {
             Rescan => self.start_scan(),
             Gapless => self.adjust_gapless(0.5),
             KeepGoing => self.toggle_keep_going(),
+            CacheSongs => self.toggle_cache_songs(),
             CacheAllArt => self.toggle_cache_all_art(),
             SortArticles => self.toggle_sort_articles(),
             Thumbnails => self.toggle_album_thumbnails(),
@@ -2262,7 +2275,8 @@ impl App {
             Some(SettingRow::PodcastSpeed) => self.adjust_speed(0.1 * delta as f32),
             Some(SettingRow::KeepGoing) => self.toggle_keep_going(),
             Some(
-                SettingRow::CacheAllArt
+                SettingRow::CacheSongs
+                | SettingRow::CacheAllArt
                 | SettingRow::SortArticles
                 | SettingRow::Thumbnails
                 | SettingRow::BigIcons
@@ -2933,6 +2947,55 @@ impl App {
         });
     }
 
+    pub fn toggle_cache_songs(&mut self) {
+        self.config.playback.cache_songs = !self.config.playback.cache_songs;
+        let _ = self.config.save();
+        if self.config.playback.cache_songs {
+            // What's playing or on its way is kept from here on.
+            for path in std::mem::take(&mut self.unsaved) {
+                spotify::clear_unsaved(&path);
+            }
+            self.notify("Song caching on: streamed songs are kept on disk.");
+        } else {
+            self.notify("Song caching off: songs are deleted after playing. Ones already saved stay.");
+        }
+    }
+
+    /// Delete the unsaved songs that are neither playing nor next.
+    fn drop_unsaved(&mut self) {
+        if self.unsaved.is_empty() {
+            return;
+        }
+        let mut keep: Vec<PathBuf> = self.pending_play.iter().cloned().collect();
+        keep.extend(self.audio.current_path().map(PathBuf::from));
+        keep.extend(self.now.and_then(|i| self.queue.get(i)).map(|t| t.path.clone()));
+        if !self.shuffle
+            && let Some(i) = self.peek_next_index()
+        {
+            keep.push(self.queue[i].path.clone());
+        }
+        let done: Vec<PathBuf> =
+            self.unsaved.iter().filter(|p| !keep.contains(p) && !self.fetching.contains(*p) && !spotify::downloading(p)).cloned().collect();
+        for path in done {
+            spotify::discard(&path);
+            self.unsaved.remove(&path);
+        }
+    }
+
+    /// On quitting: nothing fetched with song caching off is left behind.
+    pub fn discard_unsaved(&mut self) {
+        if self.unsaved.is_empty() {
+            return;
+        }
+        spotify::close_downloads();
+        for path in std::mem::take(&mut self.unsaved) {
+            if self.fetching.contains(&path) {
+                spotify::stop_download(&path);
+            }
+            spotify::discard(&path);
+        }
+    }
+
     /// `S` in Explore: save the open list (e.g. a radio) as a Spotify-tab
     /// playlist.
     pub fn br_save_view(&mut self) {
@@ -3324,6 +3387,13 @@ impl App {
     fn request_fetch(&mut self, track: &Track, reject: bool) {
         if !self.fetching.insert(track.path.clone()) {
             return;
+        }
+        if self.config.playback.cache_songs {
+            self.unsaved.remove(&track.path);
+            spotify::clear_unsaved(&track.path);
+        } else {
+            spotify::mark_unsaved(&track.path);
+            self.unsaved.insert(track.path.clone());
         }
         let tx = self.fetch_tx.clone();
         let track = track.clone();
@@ -4232,6 +4302,7 @@ impl App {
         if self.last_session_at.elapsed() >= Duration::from_secs(5) {
             self.last_session_at = Instant::now();
             self.save_session();
+            self.drop_unsaved();
         }
 
         // While a fetch is pending, `poll_fetch` starts the next track.

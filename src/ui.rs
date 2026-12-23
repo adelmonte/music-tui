@@ -643,6 +643,7 @@ fn draw_library(f: &mut Frame, app: &mut App, area: Rect) {
                     ("Gapless playback", format!("◂ {v} ▸"), true)
                 }
                 KeepGoing => ("Keep playing similar songs", on_off(app.config.playback.keep_going).into(), true),
+                CacheSongs => ("Cache streamed songs", on_off(app.config.playback.cache_songs).into(), true),
                 Thumbnails => ("Cover thumbnails", on_off(app.show_album_thumbnails).into(), true),
                 CacheAllArt => ("Pre-cache all album art", on_off(app.cache_all_art).into(), true),
                 SortArticles => ("Sort \"The\" artists", on_off(app.config.ui.sort_articles).into(), true),

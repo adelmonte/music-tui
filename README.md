@@ -189,6 +189,9 @@ cover) and filed like a music library:
 ~/.cache/music-tui/spotify/music/Album Artist/[Year] Album/NN Title.opus
 ```
 
+To stream without keeping songs, turn off **Settings → Cache streamed songs**. Each song is then
+deleted once it's neither playing nor next, and when music-tui closes. Songs saved earlier stay.
+
 To keep songs, copy their folders into your music directory (Settings → Downloaded songs →
 `Enter` opens the folder).
 
@@ -393,6 +396,7 @@ queue_pct = 28          # queue height (%) within the third column
 [playback]
 gapless_fade_secs = 3.0 # crossfade seconds between tracks (0 = hard cut)
 keep_going = false      # queue similar songs when the queue runs out
+cache_songs = true      # keep streamed songs on disk after playing them
 
 [ui]
 big_transport_icons = true  # 2x icons via the kitty text-sizing protocol

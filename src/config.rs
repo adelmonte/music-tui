@@ -203,6 +203,10 @@ pub struct PlaybackConfig {
     /// the playing track.
     #[serde(default)]
     pub keep_going: bool,
+    /// Keep streamed songs on disk after playing them. Off, each is deleted
+    /// once it's neither playing nor next.
+    #[serde(default = "default_true")]
+    pub cache_songs: bool,
 }
 
 fn default_gapless() -> f64 {
@@ -214,6 +218,7 @@ impl Default for PlaybackConfig {
         Self {
             gapless_fade_secs: default_gapless(),
             keep_going: false,
+            cache_songs: true,
         }
     }
 }
@@ -300,6 +305,8 @@ muted = \"gray\"          # artist subtext, status line\n\
 \n[playback]\n\
 # Gapless playback: crossfade seconds between tracks (0 = hard cut).\n\
 gapless_fade_secs = 3.0\n\
+# Keep streamed songs on disk after playing them.\n\
+cache_songs = true\n\
 \n[ui]\n\
 # Render transport icons at 2x (needs kitty >= 0.40).\n\
 big_transport_icons = true\n\
@@ -619,6 +626,9 @@ impl Config {
             }
             if playback.get("keep_going").and_then(|i| i.as_bool()) != Some(self.playback.keep_going) {
                 playback["keep_going"] = toml_edit::value(self.playback.keep_going);
+            }
+            if playback.get("cache_songs").and_then(|i| i.as_bool()) != Some(self.playback.cache_songs) {
+                playback["cache_songs"] = toml_edit::value(self.playback.cache_songs);
             }
             playback.remove("crossfade_secs"); // migrate the old key name
         }
