@@ -461,4 +461,4 @@ your likes and playlists, so it's the one file worth backing up.
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [GNU General Public License, version 3 or later](LICENSE).
